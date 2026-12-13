@@ -221,7 +221,7 @@ public final class CoordinatedCleanUpChange extends Change {
 		}
 		if (change instanceof TextEditBasedChange textChange) {
 			for (TextEditBasedChangeGroup group : textChange.getChangeGroups()) {
-				if (!group.isEnabled()) {
+				if (!group.isEnabled() && !group.getTextEditGroup().isEmpty()) {
 					disabled.add(change.getName() + " / " + group.getName()); //$NON-NLS-1$
 				}
 			}

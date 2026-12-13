@@ -1005,6 +1005,10 @@ public class CleanUpRefactoring extends Refactoring implements IScheduledRefacto
 			IJavaProject project, Map<?, ?> map) throws CoreException {
 		String id= requiredPreviewString(cleanUp, map, PREVIEW_ID);
 		String name= optionalPreviewString(cleanUp, map, PREVIEW_NAME, id);
+		if (name.isBlank()) {
+			throw invalidCoordinatedPreview(cleanUp,
+					"requires a non-blank String value for " + PREVIEW_NAME, null); //$NON-NLS-1$
+		}
 		String description= optionalPreviewString(cleanUp, map, PREVIEW_DESCRIPTION, ""); //$NON-NLS-1$
 		List<ICompilationUnit> units= previewCompilationUnits(cleanUp, project,
 				map.get(PREVIEW_COMPILATION_UNITS));

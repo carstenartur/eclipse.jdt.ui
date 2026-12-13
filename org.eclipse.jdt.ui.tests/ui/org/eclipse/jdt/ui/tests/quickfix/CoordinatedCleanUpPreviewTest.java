@@ -21,6 +21,7 @@ import static org.junit.Assert.fail;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,7 @@ import org.eclipse.jdt.core.refactoring.CompilationUnitChange;
 
 import org.eclipse.jdt.internal.corext.fix.CleanUpRefactoring;
 import org.eclipse.jdt.internal.corext.fix.CoordinatedCleanUpChange;
+import org.eclipse.jdt.internal.corext.fix.TextEditFix;
 
 import org.eclipse.jdt.ui.cleanup.CleanUpContext;
 import org.eclipse.jdt.ui.cleanup.ICleanUpFix;
@@ -219,6 +221,79 @@ public class CoordinatedCleanUpPreviewTest extends QuickFixTest {
 			assertEquals(fixture.firstSource(), fixture.first().getSource());
 			assertEquals(fixture.secondSource(), fixture.second().getSource());
 		} finally {
+			root.dispose();
+		}
+	}
+
+	@Test
+	public void testDisabledEmptyTextEditGroupsKeepCompleteCandidateValid() throws Exception {
+		Fixture fixture= createFixture();
+		CoordinatedScopeCleanUp coordinated= new CoordinatedScopeCleanUp("candidate-a", //$NON-NLS-1$
+				"Convert the coordinated API", "// coordinated\n", false, fixture.first(), fixture.second()); //$NON-NLS-1$ //$NON-NLS-2$
+		AbstractCleanUp emptyGroupCleanUp= new AbstractCleanUp() {
+			@Override
+			public ICleanUpFix createFix(CleanUpContext context) throws CoreException {
+				ICompilationUnit unit= context.getCompilationUnit();
+				// TextEditFix also supplies the empty metadata groups used by import fixes.
+				return new TextEditFix(new InsertEdit(unit.getSource().length(), "// metadata\n"), //$NON-NLS-1$
+						unit, "Empty metadata group"); //$NON-NLS-1$
+			}
+		};
+		CleanUpRefactoring refactoring= createRefactoring(List.of(fixture.first()), coordinated, emptyGroupCleanUp);
+		assertFalse(refactoring.checkAllConditions(new NullProgressMonitor()).hasError());
+
+		CompositeChange root= (CompositeChange) refactoring.createChange(null);
+		Change undo= null;
+		try {
+			CoordinatedCleanUpChange atomic= findCoordinated(root);
+			root.initializeValidationData(new NullProgressMonitor());
+			Map<ICompilationUnit, String> expected= Map.of(
+					fixture.first(), "// coordinated\n" + fixture.firstSource() + "// metadata\n", //$NON-NLS-1$ //$NON-NLS-2$
+					fixture.second(), "// coordinated\n" + fixture.secondSource() + "// metadata\n"); //$NON-NLS-1$ //$NON-NLS-2$
+			assertEquals(2, atomic.getChanges().length);
+			for (Change child : atomic.getChanges()) {
+				CompilationUnitChange fileChange= (CompilationUnitChange) child;
+				TextEditBasedChangeGroup[] groups= fileChange.getChangeGroups();
+				assertEquals(2, groups.length);
+				int emptyGroups= 0;
+				for (TextEditBasedChangeGroup group : groups) {
+					if (group.getTextEditGroup().isEmpty()) {
+						emptyGroups++;
+						group.setEnabled(false);
+					} else {
+						assertTrue(group.isEnabled());
+					}
+				}
+				assertEquals(1, emptyGroups);
+				assertTrue(fileChange.isEnabled());
+				assertEquals(expected.get(fileChange.getAdapter(ICompilationUnit.class)),
+						fileChange.getPreviewContent(new NullProgressMonitor()));
+				for (TextEditBasedChangeGroup group : groups) {
+					assertEquals(!group.getTextEditGroup().isEmpty(), group.isEnabled());
+				}
+			}
+			assertTrue(atomic.isEnabled());
+			assertFalse(atomic.isValid(new NullProgressMonitor()).hasError());
+			assertFalse(root.isValid(new NullProgressMonitor()).hasError());
+			assertEquals(fixture.firstSource(), fixture.first().getSource());
+			assertEquals(fixture.secondSource(), fixture.second().getSource());
+
+			undo= root.perform(new NullProgressMonitor());
+			assertNotNull(undo);
+			assertEquals(expected.get(fixture.first()), fixture.first().getSource());
+			assertEquals(expected.get(fixture.second()), fixture.second().getSource());
+			undo.initializeValidationData(new NullProgressMonitor());
+			assertFalse(undo.isValid(new NullProgressMonitor()).hasError());
+			Change redo= undo.perform(new NullProgressMonitor());
+			if (redo != null) {
+				redo.dispose();
+			}
+			assertEquals(fixture.firstSource(), fixture.first().getSource());
+			assertEquals(fixture.secondSource(), fixture.second().getSource());
+		} finally {
+			if (undo != null) {
+				undo.dispose();
+			}
 			root.dispose();
 		}
 	}
@@ -460,6 +535,60 @@ public class CoordinatedCleanUpPreviewTest extends QuickFixTest {
 		CoordinatedCleanUpChange atomic= findCoordinated(root);
 		assertEquals(Set.of("candidate-a", "candidate-b"), Set.copyOf(atomic.getCandidateIds())); //$NON-NLS-1$ //$NON-NLS-2$
 		assertEquals(Set.of(fixture.first(), fixture.second()), Set.copyOf(atomic.getCompilationUnits()));
+	}
+
+	@Test
+	public void testBlankCandidateNamesFailWithProviderDiagnosticBeforeChanges() throws Exception {
+		Fixture fixture= createFixture();
+		for (String name : List.of("", " \t\n")) { //$NON-NLS-1$ //$NON-NLS-2$
+			PreviewMetadataCleanUp cleanUp= new PreviewMetadataCleanUp(fixture.first(), Map.of(
+					"id", "candidate-a", //$NON-NLS-1$ //$NON-NLS-2$
+					"name", name, //$NON-NLS-1$
+					"compilationUnits", List.of(fixture.first()))); //$NON-NLS-1$
+			CleanUpRefactoring refactoring= createRefactoring(List.of(fixture.first()), cleanUp);
+			try {
+				refactoring.checkAllConditions(new NullProgressMonitor());
+				fail("A blank candidate name must be rejected during provider validation"); //$NON-NLS-1$
+			} catch (CoreException expected) {
+				String message= expected.getStatus().getMessage();
+				assertTrue(message, message.contains("Invalid coordinated cleanup preview provider")); //$NON-NLS-1$
+				assertTrue(message, message.contains(PreviewMetadataCleanUp.class.getName()));
+				assertTrue(message, message.contains("non-blank")); //$NON-NLS-1$
+				assertTrue(message, message.contains("name")); //$NON-NLS-1$
+			}
+			assertEquals(fixture.firstSource(), fixture.first().getSource());
+			assertEquals(fixture.secondSource(), fixture.second().getSource());
+		}
+	}
+
+	@Test
+	public void testMissingAndNullCandidateNamesUseIdWithEmptyDescription() throws Exception {
+		Fixture fixture= createFixture();
+		for (boolean includeNullName : new boolean[] { false, true }) {
+			Map<String, Object> metadata= new HashMap<>(Map.of(
+					"id", "candidate-a", //$NON-NLS-1$ //$NON-NLS-2$
+					"description", "", //$NON-NLS-1$ //$NON-NLS-2$
+					"compilationUnits", List.of(fixture.first()))); //$NON-NLS-1$
+			if (includeNullName) {
+				metadata.put("name", null); //$NON-NLS-1$
+			}
+			CleanUpRefactoring refactoring= createRefactoring(List.of(fixture.first()),
+					new PreviewMetadataCleanUp(fixture.first(), metadata));
+			assertFalse(refactoring.checkAllConditions(new NullProgressMonitor()).hasError());
+			CompositeChange root= (CompositeChange) refactoring.createChange(null);
+			try {
+				CoordinatedCleanUpChange atomic= findCoordinated(root);
+				assertEquals("candidate-a", atomic.getName()); //$NON-NLS-1$
+				assertEquals("", atomic.getDescription()); //$NON-NLS-1$
+				assertEquals(1, atomic.getChanges().length);
+				CompilationUnitChange fileChange= (CompilationUnitChange) atomic.getChanges()[0];
+				assertEquals("// metadata\n" + fixture.firstSource(), //$NON-NLS-1$
+						fileChange.getPreviewContent(new NullProgressMonitor()));
+				assertEquals(fixture.firstSource(), fixture.first().getSource());
+			} finally {
+				root.dispose();
+			}
+		}
 	}
 
 	@Test
@@ -789,6 +918,28 @@ public class CoordinatedCleanUpPreviewTest extends QuickFixTest {
 	}
 
 	private record Candidate(String id, String name, ICompilationUnit unit, String text) {
+	}
+
+	public static final class PreviewMetadataCleanUp extends AbstractCleanUp {
+		private final ICompilationUnit unit;
+		private final Map<String, ?> metadata;
+
+		PreviewMetadataCleanUp(ICompilationUnit unit, Map<String, ?> metadata) {
+			this.unit= unit;
+			this.metadata= metadata;
+		}
+
+		public Map<String, ?> getCoordinatedCleanUpPreview(IJavaProject project) {
+			return metadata;
+		}
+
+		@Override
+		public ICleanUpFix createFix(CleanUpContext context) {
+			if (!unit.equals(context.getCompilationUnit().getPrimary())) {
+				return null;
+			}
+			return new TextEditFix(new InsertEdit(0, "// metadata\n"), unit, "Metadata cleanup"); //$NON-NLS-1$ //$NON-NLS-2$
+		}
 	}
 
 	public static final class DisjointCoordinatedCleanUp extends AbstractCleanUp {
