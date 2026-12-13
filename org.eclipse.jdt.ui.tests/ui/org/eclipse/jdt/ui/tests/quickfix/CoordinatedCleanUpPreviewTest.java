@@ -34,11 +34,13 @@ import org.eclipse.core.runtime.NullProgressMonitor;
 
 import org.eclipse.text.edits.InsertEdit;
 import org.eclipse.text.edits.MultiTextEdit;
+import org.eclipse.text.edits.TextEditGroup;
 
 import org.eclipse.ltk.core.refactoring.Change;
 import org.eclipse.ltk.core.refactoring.CompositeChange;
 import org.eclipse.ltk.core.refactoring.RefactoringStatus;
 import org.eclipse.ltk.core.refactoring.TextEditBasedChange;
+import org.eclipse.ltk.core.refactoring.TextEditBasedChangeGroup;
 
 import org.eclipse.jdt.core.ICompilationUnit;
 import org.eclipse.jdt.core.IJavaProject;
@@ -138,6 +140,75 @@ public class CoordinatedCleanUpPreviewTest extends QuickFixTest {
 
 		assertEquals(fixture.firstSource(), fixture.first().getSource());
 		assertEquals(fixture.secondSource(), fixture.second().getSource());
+	}
+
+	@Test
+	public void testPartialTextEditGroupSelectionFailsClosedAndWholeCandidateRestoresGroups() throws Exception {
+		Fixture fixture= createFixture();
+		CoordinatedScopeCleanUp coordinated= new CoordinatedScopeCleanUp("candidate-a", //$NON-NLS-1$
+				"Convert the coordinated API", "// coordinated\n", false, fixture.first(), fixture.second()); //$NON-NLS-1$ //$NON-NLS-2$
+		CleanUpRefactoring refactoring= createRefactoring(List.of(fixture.first()), coordinated);
+		assertFalse(refactoring.checkAllConditions(new NullProgressMonitor()).hasError());
+
+		CompositeChange root= (CompositeChange) refactoring.createChange(null);
+		CoordinatedCleanUpChange atomic= findCoordinated(root);
+		try {
+			atomic.initializeValidationData(new NullProgressMonitor());
+			assertFalse(atomic.isValid(new NullProgressMonitor()).hasError());
+			assertEquals(2, atomic.getChanges().length);
+			for (Change child : atomic.getChanges()) {
+				assertTrue(child instanceof CompilationUnitChange);
+				TextEditBasedChangeGroup[] groups= ((CompilationUnitChange) child).getChangeGroups();
+				assertEquals(1, groups.length);
+				assertEquals(1, groups[0].getTextEdits().length);
+				assertTrue(groups[0].isEnabled());
+			}
+			CompilationUnitChange firstChange= (CompilationUnitChange) atomic.getChanges()[0];
+			assertEquals(fixture.first(), firstChange.getAdapter(ICompilationUnit.class));
+			TextEditBasedChangeGroup disabledGroup= firstChange.getChangeGroups()[0];
+			disabledGroup.setEnabled(false);
+			assertTrue(atomic.isEnabled());
+			assertTrue(firstChange.isEnabled());
+			assertFalse(disabledGroup.isEnabled());
+			assertTrue(((CompilationUnitChange) atomic.getChanges()[1]).getChangeGroups()[0].isEnabled());
+			assertEquals(fixture.firstSource(), firstChange.getPreviewContent(new NullProgressMonitor()));
+
+			RefactoringStatus validity= atomic.isValid(new NullProgressMonitor());
+			assertTrue(validity.toString(), validity.hasFatalError());
+			try {
+				atomic.perform(new NullProgressMonitor());
+				fail("A coordinated cleanup with a disabled text edit group must not be performed"); //$NON-NLS-1$
+			} catch (CoreException expected) {
+				assertTrue(expected.getStatus().getMessage().contains("atomic unit")); //$NON-NLS-1$
+			}
+			assertEquals(fixture.firstSource(), fixture.first().getSource());
+			assertEquals(fixture.secondSource(), fixture.second().getSource());
+
+			atomic.setEnabled(false);
+			assertFalse(atomic.isEnabled());
+			assertFalse(atomic.isValid(new NullProgressMonitor()).hasError());
+			for (Change child : atomic.getChanges()) {
+				assertFalse(child.isEnabled());
+				for (TextEditBasedChangeGroup group : ((CompilationUnitChange) child).getChangeGroups()) {
+					assertFalse(group.isEnabled());
+				}
+			}
+
+			atomic.setEnabled(true);
+			assertTrue(atomic.isEnabled());
+			for (Change child : atomic.getChanges()) {
+				assertTrue(child.isEnabled());
+				for (TextEditBasedChangeGroup group : ((CompilationUnitChange) child).getChangeGroups()) {
+					assertTrue(group.isEnabled());
+				}
+			}
+			assertFalse(atomic.isValid(new NullProgressMonitor()).hasError());
+			assertEquals("// coordinated\n" + fixture.firstSource(), firstChange.getPreviewContent(new NullProgressMonitor())); //$NON-NLS-1$
+			assertEquals(fixture.firstSource(), fixture.first().getSource());
+			assertEquals(fixture.secondSource(), fixture.second().getSource());
+		} finally {
+			root.dispose();
+		}
 	}
 
 	@Test
@@ -308,8 +379,10 @@ public class CoordinatedCleanUpPreviewTest extends QuickFixTest {
 			return progressMonitor -> {
 				CompilationUnitChange change= new CompilationUnitChange(name, unit);
 				MultiTextEdit root= new MultiTextEdit();
-				root.addChild(new InsertEdit(offset, insertedText));
+				InsertEdit edit= new InsertEdit(offset, insertedText);
+				root.addChild(edit);
 				change.setEdit(root);
+				change.addTextEditGroup(new TextEditGroup(name, edit));
 				return change;
 			};
 		}

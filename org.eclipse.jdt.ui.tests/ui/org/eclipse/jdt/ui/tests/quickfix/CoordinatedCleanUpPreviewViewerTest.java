@@ -46,6 +46,7 @@ import org.eclipse.core.runtime.Platform;
 import org.eclipse.compare.CompareConfiguration;
 
 import org.eclipse.text.edits.ReplaceEdit;
+import org.eclipse.text.edits.TextEditGroup;
 
 import org.eclipse.ltk.core.refactoring.Change;
 import org.eclipse.ltk.ui.refactoring.ChangePreviewViewerInput;
@@ -132,8 +133,28 @@ public class CoordinatedCleanUpPreviewViewerTest {
 			drainEvents(shell);
 			assertDiff(shell, secondSource, secondSource.replace("Grüße", "Hallo")); //$NON-NLS-1$ //$NON-NLS-2$
 			assertTrue(candidate.isEnabled());
-			assertTrue(firstChange.isEnabled());
-			assertTrue(secondChange.isEnabled());
+			for (CompilationUnitChange change : List.of(firstChange, secondChange)) {
+				assertTrue(change.isEnabled());
+				assertEquals(1, change.getChangeGroups().length);
+				assertTrue(change.getChangeGroups()[0].isEnabled());
+			}
+			assertEquals(firstSource, first.getSource());
+			assertEquals(secondSource, second.getSource());
+
+			candidate.setEnabled(false);
+			viewer.setInput(new ChangePreviewViewerInput(candidate));
+			drainEvents(shell);
+			assertDiff(shell, firstSource, firstSource.replace("return 1", "return 2")); //$NON-NLS-1$ //$NON-NLS-2$
+			files.setSelection(1);
+			selection.item= files.getItem(1);
+			files.notifyListeners(SWT.Selection, selection);
+			drainEvents(shell);
+			assertDiff(shell, secondSource, secondSource.replace("Grüße", "Hallo")); //$NON-NLS-1$ //$NON-NLS-2$
+			assertFalse(candidate.isEnabled());
+			for (CompilationUnitChange change : List.of(firstChange, secondChange)) {
+				assertFalse(change.isEnabled());
+				assertFalse(change.getChangeGroups()[0].isEnabled());
+			}
 			assertEquals(firstSource, first.getSource());
 			assertEquals(secondSource, second.getSource());
 
@@ -161,7 +182,9 @@ public class CoordinatedCleanUpPreviewViewerTest {
 
 	private static CompilationUnitChange replace(ICompilationUnit unit, String source, String before, String after) {
 		CompilationUnitChange change= new CompilationUnitChange(unit.getElementName(), unit);
-		change.setEdit(new ReplaceEdit(source.indexOf(before), before.length(), after));
+		ReplaceEdit edit= new ReplaceEdit(source.indexOf(before), before.length(), after);
+		change.setEdit(edit);
+		change.addTextEditGroup(new TextEditGroup(unit.getElementName(), edit));
 		return change;
 	}
 

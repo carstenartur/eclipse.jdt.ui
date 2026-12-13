@@ -35,6 +35,7 @@ import org.eclipse.core.runtime.IAdaptable;
 import org.eclipse.core.runtime.NullProgressMonitor;
 
 import org.eclipse.jface.dialogs.Dialog;
+import org.eclipse.jface.text.Document;
 import org.eclipse.jface.viewers.ArrayContentProvider;
 import org.eclipse.jface.viewers.IStructuredSelection;
 import org.eclipse.jface.viewers.LabelProvider;
@@ -53,6 +54,8 @@ import org.eclipse.compare.structuremergeviewer.ICompareInput;
 
 import org.eclipse.ltk.core.refactoring.Change;
 import org.eclipse.ltk.core.refactoring.CompositeChange;
+import org.eclipse.ltk.core.refactoring.DocumentChange;
+import org.eclipse.ltk.core.refactoring.TextChange;
 import org.eclipse.ltk.core.refactoring.TextEditBasedChange;
 import org.eclipse.ltk.ui.refactoring.ChangePreviewViewerInput;
 import org.eclipse.ltk.ui.refactoring.IChangePreviewViewer;
@@ -200,7 +203,7 @@ public final class CoordinatedCleanUpPreviewViewer implements IChangePreviewView
 		if (change instanceof TextEditBasedChange textChange) {
 			NullProgressMonitor monitor= new NullProgressMonitor();
 			String current= textChange.getCurrentContent(monitor);
-			String preview= textChange.getPreviewContent(new NullProgressMonitor());
+			String preview= getCompletePreviewContent(textChange, current);
 			IResource resource= resource(change);
 			String label= resource == null
 					? change.getName()
@@ -215,6 +218,20 @@ public final class CoordinatedCleanUpPreviewViewer implements IChangePreviewView
 				collectFilePreviews(child, result);
 			}
 		}
+	}
+
+	private static String getCompletePreviewContent(TextEditBasedChange change, String current) throws CoreException {
+		if (change instanceof TextChange textChange && textChange.getEdit() != null) {
+			// Inspect all edits without changing the live candidate's group activation.
+			DocumentChange preview= new DocumentChange(change.getName(), new Document(current));
+			try {
+				preview.setEdit(textChange.getEdit().copy());
+				return preview.getPreviewContent(new NullProgressMonitor());
+			} finally {
+				preview.dispose();
+			}
+		}
+		return change.getPreviewContent(new NullProgressMonitor());
 	}
 
 	private static IResource resource(Change change) {
