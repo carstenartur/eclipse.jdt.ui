@@ -1,0 +1,208 @@
+name: JDT upstream parity review
+
+on:
+  push:
+    branches: ['validation/jdt-upstream-parity-20261213']
+    paths:
+      - '.github/jdt-upstream-parity-candidates.json'
+      - '.github/scripts/jdt-upstream-parity-report.py'
+      - '.github/workflows/jdt-upstream-parity-review.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: jdt-upstream-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SDK_REPOSITORY: https://download.eclipse.org/eclipse/updates/4.43-I-builds/I20261211-2300/
+  MAVEN_OPTS: -Djava.awt.headless=true -Declipse.p2.mirrors=false
+
+jobs:
+  plan:
+    if: github.repository == 'carstenartur/eclipse.jdt.ui'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          matrix=$(python3 .github/scripts/jdt-upstream-parity-report.py plan \
+            --manifest .github/jdt-upstream-parity-candidates.json)
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      REVIEW_HEAD: ${{ matrix.sha }}
+      SKIP_TESTS: ${{ matrix.skip_tests }}
+      REPORT_NAME: ${{ matrix.name }}
+    steps:
+      - name: Checkout the report collector
+        uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout the exact source to validate
+        uses: actions/checkout@v7
+        with:
+          repository: carstenartur/eclipse.jdt.ui
+          ref: ${{ matrix.sha }}
+          path: build/eclipse.jdt.ui
+          persist-credentials: false
+      - name: Checkout the pinned Maven Wrapper
+        uses: actions/checkout@v7
+        with:
+          repository: carstenartur/sandbox
+          ref: fad38a6a84bbcc481cff9c22c28f45377a948253
+          path: helper
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.mvn/
+            /mvnw
+      - name: Checkout the Eclipse 4.43 build prerequisites
+        uses: actions/checkout@v7
+        with:
+          repository: eclipse-platform/eclipse.platform.releng.aggregator
+          ref: 2adf86cca0f8244ed8b19c09f6b1867e607a5c35
+          path: releng
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /eclipse-platform-parent/
+            /eclipse.platform.releng.prereqs.sdk/
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+            25
+          mvn-toolchain-id: |
+            JavaSE-17
+            JavaSE-21
+            JavaSE-25
+      - uses: actions/cache/restore@v6
+        id: maven-cache
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-jdt4.43-parity-${{ hashFiles('releng/eclipse-platform-parent/pom.xml', 'releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target', 'helper/.mvn/wrapper/maven-wrapper.properties', 'build/eclipse.jdt.ui/.mvn/extensions.xml') }}
+          restore-keys: ${{ runner.os }}-jdt4.43-
+      - name: Prepare the unmodified full source reactor
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C build/eclipse.jdt.ui rev-parse HEAD)" = "$REVIEW_HEAD"
+          sha256sum --check <<'SUMS'
+          37792a61cd7042d6f241bc5644f13e1b55ba036a17ac122b8487649282932969  releng/eclipse-platform-parent/pom.xml
+          358fb0e3d179a66402252594087ff0a29921de23a45f785eba2bc5a36fc8f0f9  releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target
+          SUMS
+          cp -a releng/eclipse-platform-parent releng/eclipse.platform.releng.prereqs.sdk build/
+          cp -a build/eclipse.jdt.ui/.mvn build/.mvn
+          cat > build/pom.xml <<'POM'
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion><groupId>org.sandbox.build</groupId>
+            <artifactId>jdt-review-reactor</artifactId><version>1.0.0</version><packaging>pom</packaging>
+            <modules><module>eclipse-platform-parent</module>
+              <module>eclipse.platform.releng.prereqs.sdk</module><module>eclipse.jdt.ui</module></modules>
+          </project>
+          POM
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 \
+            libxext6 libxrender1 libxtst6 libxi6 libxrandr2 libxfixes3 \
+            libasound2t64 libnss3 libgbm1 libwebkit2gtk-4.1-0
+      - name: Run the Jenkins build profiles and full native test suites
+        id: native-build
+        continue-on-error: true
+        working-directory: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | tee parity-java-version.log
+          ../helper/mvnw --version 2>&1 | tee parity-maven-version.log
+          printf 'Source: %s\nSDK: %s\nSkip tests: %s\n' \
+            "$REVIEW_HEAD" "$SDK_REPOSITORY" "$SKIP_TESTS" | tee parity-inputs.log
+          xvfb-run -a ../helper/mvnw -U -B -e -ntp --fail-at-end \
+            -Pbree-libs -Papi-check -Pjavadoc -Pbuild-individual-bundles \
+            -Declipse-sdk-repo="$SDK_REPOSITORY" -DprintApiMessages=true \
+            -Dcompare-version-with-baselines.skip=false \
+            -DskipTests="$SKIP_TESTS" -Dmaven.test.skip=false \
+            -Dmaven.test.failure.ignore=true clean verify 2>&1 | tee parity-build.log
+          git -C eclipse.jdt.ui diff --exit-code
+      - name: Record compiler, API and native test results
+        if: always()
+        shell: bash
+        env:
+          BUILD_OUTCOME: ${{ steps.native-build.outcome }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$SKIP_TESTS" == true ]]; then extra+=(--skip-tests); fi
+          python3 harness/.github/scripts/jdt-upstream-parity-report.py collect \
+            --source build/eclipse.jdt.ui --name "$REPORT_NAME" --sha "$REVIEW_HEAD" \
+            --build-outcome "$BUILD_OUTCOME" --output "diagnostics/$REPORT_NAME.json" "${extra[@]}"
+      - name: Save dependencies from the single baseline cache writer
+        if: always() && !cancelled() && matrix.name == 'baseline' && steps.native-build.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}
+      - name: Upload the gate summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jdt-parity-summary-${{ matrix.name }}
+          path: diagnostics/${{ matrix.name }}.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jdt-parity-evidence-${{ matrix.name }}
+          path: |
+            build/parity-*.log
+            build/eclipse.jdt.ui/**/target/compilelogs/*.xml
+            build/eclipse.jdt.ui/**/target/apianalysis/*.xml
+            build/eclipse.jdt.ui/**/target/surefire-reports/**
+            build/eclipse.jdt.ui/**/target/**/.metadata/.log
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+
+  gate:
+    name: Require full tests and no new compiler or API diagnostics
+    needs: [plan, build]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: jdt-parity-summary-*
+          merge-multiple: true
+          path: gate-reports
+      - name: Reject failed or incomplete builds and new diagnostics
+        run: >-
+          python3 .github/scripts/jdt-upstream-parity-report.py compare
+          --manifest .github/jdt-upstream-parity-candidates.json
+          --reports gate-reports

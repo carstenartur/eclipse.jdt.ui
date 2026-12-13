@@ -1,0 +1,9 @@
+{
+  "baseline": "a085949b77b5e3a9687b51187db1c47f48287cf6",
+  "candidates": [
+    {"name": "pr3348", "sha": "493345aeea08704aebf2e7e864b9dd950fe78ff4"},
+    {"name": "pr3349", "sha": "aff98b155b9c59b5ffddf69a516d265235abdb48"},
+    {"name": "pr3350", "sha": "0e369cb81c2a7d7d93a26414292ee55943913e22"},
+    {"name": "pr3351", "sha": "b340f60e9f6af499b0484689c88fd937303dde5e"}
+  ]
+}
