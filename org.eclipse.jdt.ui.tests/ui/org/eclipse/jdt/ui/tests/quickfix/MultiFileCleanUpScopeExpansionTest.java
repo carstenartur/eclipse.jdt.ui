@@ -17,6 +17,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
@@ -99,6 +100,63 @@ public class MultiFileCleanUpScopeExpansionTest extends QuickFixTest {
 				((TextEditBasedChange) children[0]).getPreviewContent(new NullProgressMonitor()),
 				((TextEditBasedChange) children[1]).getPreviewContent(new NullProgressMonitor()));
 		assertEquals(Set.of("// cleanup\n" + firstSource, "// cleanup\n" + secondSource), previews); //$NON-NLS-1$ //$NON-NLS-2$
+	}
+
+	@Test
+	public void testOrdinaryCleanupUsesExpandedScopeForPlanningPreviewApplyAndUndo() throws Exception {
+		IPackageFragment pack= fSourceFolder.createPackageFragment("test1", false, null); //$NON-NLS-1$
+		String firstSource= "package test1;\npublic class First {}\n"; //$NON-NLS-1$
+		String secondSource= "package test1;\npublic class Second {}\n"; //$NON-NLS-1$
+		ICompilationUnit first= pack.createCompilationUnit("First.java", firstSource, false, null); //$NON-NLS-1$
+		ICompilationUnit second= pack.createCompilationUnit("Second.java", secondSource, false, null); //$NON-NLS-1$
+		List<ICompilationUnit> fixedUnits= new ArrayList<>();
+		RecordingCleanUp ordinaryCleanUp= new RecordingCleanUp() {
+			@Override
+			public ICleanUpFix createFix(CleanUpContext context) {
+				fixedUnits.add(context.getCompilationUnit().getPrimary());
+				return super.createFix(context);
+			}
+		};
+		CleanUpRefactoring refactoring= createRefactoring(first, new ScopeOnlyCleanUp(second));
+		refactoring.addCleanUp(ordinaryCleanUp);
+
+		RefactoringStatus status= refactoring.checkAllConditions(new NullProgressMonitor());
+		assertFalse(status.toString(), status.hasError());
+		assertEquals(Set.of(first, second), Set.copyOf(ordinaryCleanUp.plannedUnits));
+		assertEquals(Set.of(first, second), Set.copyOf(fixedUnits));
+
+		CompositeChange change= (CompositeChange) refactoring.createChange(null);
+		Change undo= null;
+		try {
+			Change[] children= change.getChildren();
+			assertEquals(2, children.length);
+			Set<String> previews= Set.of(
+					((TextEditBasedChange) children[0]).getPreviewContent(new NullProgressMonitor()),
+					((TextEditBasedChange) children[1]).getPreviewContent(new NullProgressMonitor()));
+			assertEquals(Set.of("// cleanup\n" + firstSource, "// cleanup\n" + secondSource), previews); //$NON-NLS-1$ //$NON-NLS-2$
+			assertEquals(firstSource, first.getSource());
+			assertEquals(secondSource, second.getSource());
+
+			change.initializeValidationData(new NullProgressMonitor());
+			RefactoringStatus validity= change.isValid(new NullProgressMonitor());
+			assertFalse(validity.toString(), validity.hasError());
+			undo= change.perform(new NullProgressMonitor());
+			assertNotNull(undo);
+			assertEquals("// cleanup\n" + firstSource, first.getSource()); //$NON-NLS-1$
+			assertEquals("// cleanup\n" + secondSource, second.getSource()); //$NON-NLS-1$
+
+			undo.initializeValidationData(new NullProgressMonitor());
+			RefactoringStatus undoValidity= undo.isValid(new NullProgressMonitor());
+			assertFalse(undoValidity.toString(), undoValidity.hasError());
+			undo.perform(new NullProgressMonitor());
+			assertEquals(firstSource, first.getSource());
+			assertEquals(secondSource, second.getSource());
+		} finally {
+			if (undo != null) {
+				undo.dispose();
+			}
+			change.dispose();
+		}
 	}
 
 	@Test
@@ -319,6 +377,24 @@ public class MultiFileCleanUpScopeExpansionTest extends QuickFixTest {
 		public Collection<ICompilationUnit> expandCleanUpScope(IJavaProject project,
 				Collection<ICompilationUnit> currentScope, IProgressMonitor monitor) {
 			return List.of(relatedUnit);
+		}
+	}
+
+	public static final class ScopeOnlyCleanUp extends AbstractCleanUp {
+		private final ICompilationUnit relatedUnit;
+
+		ScopeOnlyCleanUp(ICompilationUnit relatedUnit) {
+			this.relatedUnit= relatedUnit;
+		}
+
+		public Collection<ICompilationUnit> expandCleanUpScope(IJavaProject project,
+				Collection<ICompilationUnit> currentScope, IProgressMonitor monitor) {
+			return List.of(relatedUnit);
+		}
+
+		@Override
+		public ICleanUpFix createFix(CleanUpContext context) {
+			return null;
 		}
 	}
 
