@@ -20,6 +20,7 @@ import org.junit.platform.suite.api.Suite;
 @Suite
 @SelectClasses({
 	CoordinatedCleanUpChangeTest.class,
+	CoordinatedCleanUpPreviewViewerTest.class,
 	CleanUpStressTest.class,
 	CleanUpTest.class,
 	CleanUpTest1d4.class,
