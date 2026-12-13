@@ -1,0 +1,269 @@
+name: Static inner class multifile fork review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    branches: ['review-base/**', 'review/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: static-inner-cleanup-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.repository == 'carstenartur/eclipse.jdt.ui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REVIEW_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      SDK_REPOSITORY: https://download.eclipse.org/eclipse/updates/4.43-I-builds/I20261211-2300/
+      MAVEN_OPTS: -Djava.awt.headless=true -Declipse.p2.mirrors=false
+    steps:
+      - name: Checkout the exact source under review
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ env.REVIEW_HEAD }}
+          path: build/eclipse.jdt.ui
+          persist-credentials: false
+      - name: Checkout the pinned Maven Wrapper
+        uses: actions/checkout@v7
+        with:
+          repository: carstenartur/sandbox
+          ref: fad38a6a84bbcc481cff9c22c28f45377a948253
+          path: helper
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.mvn/
+            /mvnw
+      - name: Checkout the Eclipse 4.43 build prerequisites
+        uses: actions/checkout@v7
+        with:
+          repository: eclipse-platform/eclipse.platform.releng.aggregator
+          ref: 2adf86cca0f8244ed8b19c09f6b1867e607a5c35
+          path: releng
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /eclipse-platform-parent/
+            /eclipse.platform.releng.prereqs.sdk/
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-jdt4.43-${{ hashFiles('releng/eclipse-platform-parent/pom.xml', 'releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target', 'helper/.mvn/wrapper/maven-wrapper.properties', 'build/eclipse.jdt.ui/.mvn/extensions.xml') }}
+          restore-keys: ${{ runner.os }}-jdt4.43-
+      - name: Prepare the unmodified source reactor
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C build/eclipse.jdt.ui rev-parse HEAD)" = "$REVIEW_HEAD"
+          printf '%s\n' "$REVIEW_HEAD" > build/review-head.txt
+          sha256sum --check <<'SUMS'
+          37792a61cd7042d6f241bc5644f13e1b55ba036a17ac122b8487649282932969  releng/eclipse-platform-parent/pom.xml
+          358fb0e3d179a66402252594087ff0a29921de23a45f785eba2bc5a36fc8f0f9  releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target
+          SUMS
+          cp -a releng/eclipse-platform-parent releng/eclipse.platform.releng.prereqs.sdk build/
+          cp -a build/eclipse.jdt.ui/.mvn build/.mvn
+          cat > build/pom.xml <<'POM'
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion><groupId>org.sandbox.build</groupId>
+            <artifactId>jdt-review-reactor</artifactId><version>1.0.0</version><packaging>pom</packaging>
+            <modules><module>eclipse-platform-parent</module>
+              <module>eclipse.platform.releng.prereqs.sdk</module><module>eclipse.jdt.ui</module></modules>
+          </project>
+          POM
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 \
+            libxext6 libxrender1 libxtst6 libxi6 libxrandr2 libxfixes3 \
+            libasound2t64 libnss3 libgbm1 libwebkit2gtk-4.1-0
+      - name: Record the pinned build inputs
+        shell: python
+        run: |
+          import hashlib, json, os, subprocess, xml.etree.ElementTree as ET
+          from pathlib import Path
+          ns = {'m': 'http://maven.apache.org/POM/4.0.0'}
+          parent = Path('releng/eclipse-platform-parent/pom.xml')
+          target = Path('releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target')
+          extensions = Path('build/eclipse.jdt.ui/.mvn/extensions.xml')
+          inputs = {
+              'review_head': os.environ['REVIEW_HEAD'],
+              'releng_head': subprocess.check_output(['git', '-C', 'releng', 'rev-parse', 'HEAD'], text=True).strip(),
+              'wrapper_head': subprocess.check_output(['git', '-C', 'helper', 'rev-parse', 'HEAD'], text=True).strip(),
+              'sdk_repository': os.environ['SDK_REPOSITORY'],
+              'tycho_plugin_version': ET.parse(parent).findtext('./m:properties/m:tycho.version', namespaces=ns),
+              'tycho_build_extension_version': ET.parse(extensions).findtext('./extension/version'),
+              'sha256': {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                         for path in (parent, target, extensions,
+                                      Path('helper/.mvn/wrapper/maven-wrapper.properties'))},
+          }
+          Path('build/review-build-inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
+          print(json.dumps(inputs, indent=2))
+      - name: Select and record the regression tests
+        id: selection
+        shell: python
+        run: |
+          import json, os, re
+          from pathlib import Path
+          source = Path('build/eclipse.jdt.ui')
+          tests = source / 'org.eclipse.jdt.ui.tests/ui/org/eclipse/jdt/ui/tests'
+          selected = {}
+
+          def test_file(name):
+              return tests / (name.replace('.', '/') + '.java')
+
+          def add(name, executions, distinct=None, required=(), only_methods=None):
+              path = test_file(name)
+              if not path.is_file():
+                  raise SystemExit(f'Missing required regression test: {path}')
+              declared = set(re.findall(r'^\s*public\s+void\s+(test\w+)\s*\(', path.read_text(), re.MULTILINE))
+              if not declared:
+                  raise SystemExit(f'No declared regression methods found: {path}')
+              methods = declared if only_methods is None else set(only_methods)
+              missing = (methods | set(required)) - declared
+              if missing:
+                  raise SystemExit(f'Missing required regression methods from {path}: {sorted(missing)}')
+              class_name = 'org.eclipse.jdt.ui.tests.' + name
+              selected[class_name] = {
+                  'selector': class_name if only_methods is None else class_name + '#' + '+'.join(sorted(methods)),
+                  'minimum_executions': max(executions, len(methods)),
+                  'minimum_distinct_names': max(distinct if distinct is not None else executions, len(methods)),
+                  'required_methods': sorted(methods | set(required)),
+              }
+              if only_methods is not None:
+                  selected[class_name]['exact_methods'] = sorted(methods)
+                  selected[class_name]['expected_executions'] = executions
+
+          add('quickfix.SaveParticipantTest', 50, distinct=25)
+          baseline = {
+              'quickfix.MultiFileCleanUpScopeExpansionTest': 12,
+              'quickfix.CoordinatedCleanUpChangeTest': 9,
+              'quickfix.CleanUpCategoryPreservationTest': 1,
+              'quickfix.CoordinatedCleanUpPreviewViewerTest': 3,
+              'quickfix.CoordinatedCleanUpPreviewTest': 8,
+          }
+          for name, minimum in baseline.items():
+              add(name, minimum)
+          add('core.ImportOrganizeTest25', 34, required={
+              'testGeneratedModuleChangeJoinsSourceOnlyPreviewAndUndoesEveryFile',
+              'testSharedDescriptorConnectsCandidatesAndContributorsButNotIndependentImports',
+              'testExistingModuleEditsAndUnchangedSourceRemainCoordinated',
+          })
+
+          add('quickfix.StaticInnerClassMultifileCleanUpTest', 1)
+          static_inner_methods = {
+              'testStaticInnerClass',
+              'testStaticInnerClassOnGenricTopLevelClass',
+              'testStaticInnerClassOnPrivateInnerClass',
+              'testDoNotUseStaticInnerClass',
+              'testDoNotUseStaticInnerClassOnNotFinalTopLevelClass',
+              'testDoNotUseStaticInnerClassOnInterface',
+          }
+          add('quickfix.CleanUpTest', len(static_inner_methods), only_methods=static_inner_methods)
+
+          Path('build/review-tests.json').write_text(json.dumps(selected, indent=2) + '\n')
+          print(json.dumps(selected, indent=2))
+          print('Minimum native executions:', sum(spec['minimum_executions'] for spec in selected.values()))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('tests=' + ','.join(spec['selector'] for spec in selected.values()) + '\n')
+      - name: Build and execute the selected Eclipse UI tests
+        working-directory: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | tee review-java-version.log
+          ../helper/mvnw --version 2>&1 | tee review-maven-version.log
+          xvfb-run -a ../helper/mvnw -B -e -ntp -Pbuild-individual-bundles \
+            -pl :org.eclipse.jdt.ui,:org.eclipse.jdt.ui.tests -am \
+            -Declipse-sdk-repo="$SDK_REPOSITORY" \
+            "-Dtest=${{ steps.selection.outputs.tests }}" -DfailIfNoTests=true \
+            -DskipTests=false -Dmaven.test.skip=false clean verify 2>&1 | tee review-build.log
+      - name: Record resolved Tycho artifacts
+        if: always()
+        shell: python
+        run: |
+          import hashlib, json
+          from pathlib import Path
+          repository = Path.home() / '.m2/repository'
+          artifacts = []
+          for group in ('org/eclipse/tycho', 'org/eclipse/tycho/extras'):
+              root = repository / group
+              if not root.is_dir():
+                  continue
+              for artifact in sorted(root.glob('*/*/*')):
+                  if not artifact.is_file():
+                      continue
+                  if artifact.suffix not in ('.jar', '.pom') and not artifact.name.startswith('maven-metadata-'):
+                      continue
+                  entry = {
+                      'path': str(artifact.relative_to(repository)),
+                      'sha256': hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                  }
+                  if artifact.name.startswith('maven-metadata-') and artifact.suffix == '.xml':
+                      entry['metadata'] = artifact.read_text()
+                  artifacts.append(entry)
+          output = Path('build/review-tycho-resolution.json')
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_text(json.dumps({'artifacts_in_local_repository': artifacts}, indent=2) + '\n')
+          print(f'Recorded {len(artifacts)} Tycho artifact and metadata entries')
+      - name: Require executed tests and clean reports
+        shell: python
+        run: |
+          import json, xml.etree.ElementTree as ET
+          from pathlib import Path
+          selected = json.loads(Path('build/review-tests.json').read_text())
+          cases = []
+          for report in Path('build/eclipse.jdt.ui/org.eclipse.jdt.ui.tests/target/surefire-reports').glob('TEST-*.xml'):
+              xml = ET.parse(report).getroot()
+              for suite in xml.iter('testsuite'):
+                  if any(int(suite.get(field, '0')) for field in ('failures', 'errors', 'skipped')):
+                      raise SystemExit(f'Failed, errored or skipped tests in {report}')
+              cases.extend(xml.iter('testcase'))
+          for case in cases:
+              if any(case.find(field) is not None for field in ('failure', 'error', 'skipped')):
+                  raise SystemExit(f'Unsuccessful test: {case.attrib}')
+              if not case.get('name') or not case.get('classname'):
+                  raise SystemExit(f'Missing test identity: {case.attrib}')
+          unexpected_classes = {case.get('classname') for case in cases} - selected.keys()
+          if unexpected_classes:
+              raise SystemExit(f'Unselected regression classes executed: {sorted(unexpected_classes)}')
+          results = {}
+          for name, spec in selected.items():
+              actual = [case.get('name') for case in cases if case.get('classname') == name]
+              methods = {method.split('[', 1)[0] for method in actual}
+              missing = set(spec['required_methods']) - methods
+              print(f'{name}: {len(actual)} executed; {len(methods)} distinct methods')
+              if (len(actual) < spec['minimum_executions']
+                      or len(methods) < spec['minimum_distinct_names'] or missing):
+                  raise SystemExit(f'Missing regression executions from {name}: {sorted(missing)}; expected {spec}')
+              if 'exact_methods' in spec and methods != set(spec['exact_methods']):
+                  raise SystemExit(f'Unexpected methods executed from {name}: {sorted(methods)}; expected {spec}')
+              if 'expected_executions' in spec and len(actual) != spec['expected_executions']:
+                  raise SystemExit(f'Unexpected execution count from {name}: {len(actual)}; expected {spec}')
+              results[name] = {'executions': len(actual), 'distinct_methods': len(methods), 'methods': sorted(methods)}
+          Path('build/review-results.json').write_text(json.dumps({
+              'head': Path('build/review-head.txt').read_text().strip(),
+              'total_executions': len(cases), 'suites': results,
+          }, indent=2) + '\n')
+          print(f'Total native executions: {len(cases)}; no failures, errors or skips')
+      - name: Upload reports and Eclipse diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: static-inner-cleanup-review-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/review-*
+            build/eclipse.jdt.ui/**/target/surefire-reports/**
+            build/eclipse.jdt.ui/**/target/**/.metadata/.log
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
