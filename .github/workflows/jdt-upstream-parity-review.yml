@@ -60,6 +60,9 @@ jobs:
         with:
           repository: carstenartur/eclipse.jdt.ui
           ref: ${{ matrix.sha }}
+          # Tycho derives each bundle qualifier from its own Git history.
+          fetch-depth: 0
+          filter: blob:none
           path: build/eclipse.jdt.ui
           persist-credentials: false
       - name: Checkout the pinned Maven Wrapper
@@ -88,10 +91,12 @@ jobs:
         with:
           distribution: temurin
           java-version: |
+            8
             17
             21
             25
           mvn-toolchain-id: |
+            JavaSE-1.8
             JavaSE-17
             JavaSE-21
             JavaSE-25
