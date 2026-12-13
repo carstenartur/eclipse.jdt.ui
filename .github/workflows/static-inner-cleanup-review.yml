@@ -55,7 +55,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: maven-cache
         with:
           path: |
             ~/.m2/repository
@@ -187,6 +188,14 @@ jobs:
             -Declipse-sdk-repo="$SDK_REPOSITORY" \
             "-Dtest=${{ steps.selection.outputs.tests }}" -DfailIfNoTests=true \
             -DskipTests=false -Dmaven.test.skip=false clean verify 2>&1 | tee review-build.log
+      - name: Cache resolved build dependencies
+        if: always() && !cancelled() && steps.selection.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}
       - name: Record resolved Tycho artifacts
         if: always()
         shell: python
