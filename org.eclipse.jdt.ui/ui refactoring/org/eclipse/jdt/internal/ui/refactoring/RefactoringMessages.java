@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2025 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -1051,6 +1051,19 @@ public final class RefactoringMessages extends NLS {
 	public static String ConvertToRecord_dialog_title;
 
 	public static String ConvertToRecordAction_Convert_Class;
+
+	public static String CoordinatedCleanUpPreviewViewer_affectedFiles;
+	public static String CoordinatedCleanUpPreviewViewer_affectedSourceFiles;
+	public static String CoordinatedCleanUpPreviewViewer_atomicSelection;
+	public static String CoordinatedCleanUpPreviewViewer_error;
+	public static String CoordinatedCleanUpPreviewViewer_noCandidate;
+	public static String CoordinatedCleanUpPreviewViewer_noTextDiff;
+	public static String CoordinatedCleanUpPreviewViewer_originalSource;
+	public static String CoordinatedCleanUpPreviewViewer_refactoredSource;
+	public static String CoordinatedCleanUpPreviewViewer_safetyEvidence;
+	public static String CoordinatedCleanUpPreviewViewer_selectCandidate;
+	public static String CoordinatedCleanUpPreviewViewer_source;
+	public static String CoordinatedCleanUpPreviewViewer_title;
 
 
 	static {

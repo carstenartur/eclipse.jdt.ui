@@ -36,10 +36,12 @@ import org.junit.platform.suite.api.Suite;
 	CleanUpTest21.class,
 	CleanUpTest22.class,
 	CleanUpTest25.class,
+	MultiFileCleanUpScopeExpansionTest.class,
+	CoordinatedCleanUpPreviewTest.class,
+	CoordinatedCleanUpPreviewViewerTest.class,
 	CleanUpAnnotationTest.class,
 	SaveParticipantTest.class,
 	CleanUpActionTest.class,
-	MultiFileCleanUpScopeExpansionTest.class,
 	NullAnnotationsCleanUpTest1d8.class
 })
 public class CleanUpTestCaseSuite {
