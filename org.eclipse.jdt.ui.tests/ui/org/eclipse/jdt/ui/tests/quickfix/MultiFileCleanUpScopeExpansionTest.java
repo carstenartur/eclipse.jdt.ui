@@ -12,6 +12,7 @@ package org.eclipse.jdt.ui.tests.quickfix;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -170,6 +171,61 @@ public class MultiFileCleanUpScopeExpansionTest extends QuickFixTest {
 		assertNoExpansion(new RecordingCleanUp() {
 			// no optional scope provider method
 		});
+	}
+
+	@Test
+	public void testRecalculatedPreviewUsesOriginalSelectionAfterScopeExpansionIsDisabled() throws Exception {
+		IPackageFragment pack= fSourceFolder.createPackageFragment("test1", false, null); //$NON-NLS-1$
+		String firstSource= "package test1;\nclass First {}\n"; //$NON-NLS-1$
+		String secondSource= "package test1;\nclass Second {}\n"; //$NON-NLS-1$
+		ICompilationUnit first= pack.createCompilationUnit("First.java", firstSource, false, null); //$NON-NLS-1$
+		ICompilationUnit second= pack.createCompilationUnit("Second.java", secondSource, false, null); //$NON-NLS-1$
+		ScopeExpandingCleanUp expandingCleanUp= new ScopeExpandingCleanUp(second);
+		CleanUpRefactoring refactoring= createRefactoring(first, expandingCleanUp);
+
+		RefactoringStatus status= refactoring.checkAllConditions(new NullProgressMonitor());
+		assertFalse(status.toString(), status.hasError());
+		assertEquals(Set.of(first, second), Set.copyOf(expandingCleanUp.plannedUnits));
+		CompositeChange firstPreview= (CompositeChange) refactoring.createChange(null);
+		assertEquals(2, firstPreview.getChildren().length);
+		firstPreview.dispose();
+
+		// Like the wizard's Back/Next path, replace cleanups on the same refactoring.
+		refactoring.clearCleanUps();
+		refactoring.addCleanUp(new DisabledScopeCleanUp());
+		RecordingCleanUp ordinaryCleanUp= new RecordingCleanUp() {
+			// A local cleanup remains enabled after the scope provider is disabled.
+		};
+		refactoring.addCleanUp(ordinaryCleanUp);
+		status= refactoring.checkAllConditions(new NullProgressMonitor());
+		assertFalse(status.toString(), status.hasError());
+		assertEquals(List.of(first), ordinaryCleanUp.plannedUnits);
+		assertEquals(1, refactoring.getCleanUpTargetsSize());
+		assertEquals(first, refactoring.getCleanUpTargets()[0].getCompilationUnit());
+
+		CompositeChange secondPreview= (CompositeChange) refactoring.createChange(null);
+		Change undo= null;
+		try {
+			assertEquals(1, secondPreview.getChildren().length);
+			TextEditBasedChange fileChange= (TextEditBasedChange) secondPreview.getChildren()[0];
+			assertEquals("// cleanup\n" + firstSource, fileChange.getPreviewContent(new NullProgressMonitor())); //$NON-NLS-1$
+			secondPreview.initializeValidationData(new NullProgressMonitor());
+			assertFalse(secondPreview.isValid(new NullProgressMonitor()).hasError());
+			undo= secondPreview.perform(new NullProgressMonitor());
+			assertEquals("// cleanup\n" + firstSource, first.getSource()); //$NON-NLS-1$
+			assertEquals(secondSource, second.getSource());
+			assertNotNull(undo);
+			undo.initializeValidationData(new NullProgressMonitor());
+			assertFalse(undo.isValid(new NullProgressMonitor()).hasError());
+			undo.perform(new NullProgressMonitor());
+			assertEquals(firstSource, first.getSource());
+			assertEquals(secondSource, second.getSource());
+		} finally {
+			if (undo != null) {
+				undo.dispose();
+			}
+			secondPreview.dispose();
+		}
 	}
 
 	private ICompilationUnit createInitialUnit() throws Exception {
@@ -333,6 +389,18 @@ public class MultiFileCleanUpScopeExpansionTest extends QuickFixTest {
 		public Collection<ICompilationUnit> expandCleanUpScope(IJavaProject project,
 				Collection<ICompilationUnit> currentScope, IProgressMonitor monitor) {
 			return List.of();
+		}
+	}
+
+	public static final class DisabledScopeCleanUp extends AbstractCleanUp {
+		public Collection<ICompilationUnit> expandCleanUpScope(IJavaProject project,
+				Collection<ICompilationUnit> currentScope, IProgressMonitor monitor) {
+			return List.of();
+		}
+
+		@Override
+		public ICleanUpFix createFix(CleanUpContext context) {
+			return null;
 		}
 	}
 }

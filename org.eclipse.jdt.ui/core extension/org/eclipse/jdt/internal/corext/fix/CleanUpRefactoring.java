@@ -670,11 +670,8 @@ public class CleanUpRefactoring extends Refactoring implements IScheduledRefacto
 				}
 				CleanUpTarget[] targets= targetsList.toArray(new CleanUpTarget[targetsList.size()]);
 				if (expandsScope) {
+					// The wizard can change options and recalculate from the original selection.
 					targets= expandCleanUpTargets(project, targets, cleanUps, Progress.subMonitor(pm, cleanUps.length));
-					targetsList.clear();
-					for (CleanUpTarget target : targets) {
-						targetsList.add(target);
-					}
 				}
 				result.merge(checkPreConditions(project, targets, Progress.subMonitor(pm, 3 * cleanUps.length)));
 				if (result.hasFatalError())
