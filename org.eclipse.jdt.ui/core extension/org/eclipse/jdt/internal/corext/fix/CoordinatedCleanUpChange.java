@@ -41,6 +41,10 @@ import org.eclipse.jdt.internal.ui.JavaPlugin;
  * tree. A dedicated preview viewer can inspect them through {@link #getChanges()}
  * without exposing unsafe per-file or per-edit check boxes. Ordinary cleanup
  * changes that are not part of this wrapper retain the standard LTK preview.</p>
+ *
+ * <p>The cleanup root uses the execution delegate while performing changes so
+ * LTK can retain partial undo after a child fails. Coordinated selection does
+ * not introduce a separate transaction or rollback guarantee.</p>
  */
 public final class CoordinatedCleanUpChange extends Change {
 
@@ -59,7 +63,7 @@ public final class CoordinatedCleanUpChange extends Change {
 	 * @param candidateIds stable candidate identifiers
 	 * @param safetyDetails safety and scope evidence
 	 * @param compilationUnits compilation units changed by the candidate
-	 * @param changes ordinary LTK changes to execute atomically
+	 * @param changes ordinary LTK changes selected as one coordinated component
 	 */
 	public CoordinatedCleanUpChange(String name, String description, List<String> candidateIds,
 			List<String> safetyDetails, List<ICompilationUnit> compilationUnits, Change[] changes) {
@@ -158,13 +162,17 @@ public final class CoordinatedCleanUpChange extends Change {
 		if (!isEnabled()) {
 			return new NullChange();
 		}
+		return getExecutionChange().perform(pm == null ? new NullProgressMonitor() : pm);
+	}
+
+	CompositeChange getExecutionChange() throws CoreException {
 		RefactoringStatus selectionStatus= validateAtomicSelection();
 		if (selectionStatus.hasFatalError()) {
 			String message= selectionStatus.getMessageMatchingSeverity(RefactoringStatus.FATAL);
 			throw new CoreException(new Status(IStatus.ERROR, JavaPlugin.getPluginId(),
 					IJavaStatusConstants.INTERNAL_ERROR, message, null));
 		}
-		return fDelegate.perform(pm == null ? new NullProgressMonitor() : pm);
+		return fDelegate;
 	}
 
 	@Override
