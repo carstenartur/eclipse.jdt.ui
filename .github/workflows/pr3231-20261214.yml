@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      REVIEW_HEAD: c5952b0bb275b1a218f629b32b343ea214ccbb38
+      REVIEW_HEAD: 624c9c0e0e2c1d46de4a18fbb3dd70f58dd1216d
       SDK_REPOSITORY: https://download.eclipse.org/eclipse/updates/4.43-I-builds/I20261211-2300/
       MAVEN_OPTS: -Djava.awt.headless=true -Declipse.p2.mirrors=false
     steps:
