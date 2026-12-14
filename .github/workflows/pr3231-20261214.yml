@@ -1,0 +1,226 @@
+name: PR 3231 current-base regression verification
+
+on:
+  push:
+    branches: [verify/pr3231-20261214]
+    paths: [.github/workflows/pr3231-20261214.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr3231-current-base-verification
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'carstenartur/eclipse.jdt.ui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REVIEW_HEAD: 474fccada271b4e6afd5da79c6046a871de1ab15
+      SDK_REPOSITORY: https://download.eclipse.org/eclipse/updates/4.43-I-builds/I20261211-2300/
+      MAVEN_OPTS: -Djava.awt.headless=true -Declipse.p2.mirrors=false
+    steps:
+      - name: Require an exact candidate commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVIEW_HEAD" =~ ^[0-9a-f]{40}$ ]]
+
+      - name: Checkout the exact candidate
+        uses: actions/checkout@v7
+        with:
+          repository: carstenartur/eclipse.jdt.ui
+          ref: ${{ env.REVIEW_HEAD }}
+          fetch-depth: 1
+          filter: blob:none
+          path: build/eclipse.jdt.ui
+          persist-credentials: false
+
+      - name: Checkout the pinned Maven Wrapper
+        uses: actions/checkout@v7
+        with:
+          repository: carstenartur/sandbox
+          ref: fad38a6a84bbcc481cff9c22c28f45377a948253
+          path: helper
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.mvn/
+            /mvnw
+
+      - name: Checkout the Eclipse 4.43 prerequisites
+        uses: actions/checkout@v7
+        with:
+          repository: eclipse-platform/eclipse.platform.releng.aggregator
+          ref: 2adf86cca0f8244ed8b19c09f6b1867e607a5c35
+          path: releng
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /eclipse-platform-parent/
+            /eclipse.platform.releng.prereqs.sdk/
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: actions/cache/restore@v6
+        id: maven-cache
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-jdt4.43-${{ hashFiles('releng/eclipse-platform-parent/pom.xml', 'releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target', 'helper/.mvn/wrapper/maven-wrapper.properties', 'build/eclipse.jdt.ui/.mvn/extensions.xml') }}
+          restore-keys: ${{ runner.os }}-jdt4.43-
+
+      - name: Prepare the unmodified source reactor
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C build/eclipse.jdt.ui rev-parse HEAD)" = "$REVIEW_HEAD"
+          printf '%s\n' "$REVIEW_HEAD" > build/pr3231-head.txt
+          sha256sum --check <<'SUMS'
+          37792a61cd7042d6f241bc5644f13e1b55ba036a17ac122b8487649282932969  releng/eclipse-platform-parent/pom.xml
+          358fb0e3d179a66402252594087ff0a29921de23a45f785eba2bc5a36fc8f0f9  releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target
+          SUMS
+          cp -a releng/eclipse-platform-parent releng/eclipse.platform.releng.prereqs.sdk build/
+          cp -a build/eclipse.jdt.ui/.mvn build/.mvn
+          cat > build/pom.xml <<'POM'
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion><groupId>org.sandbox.build</groupId>
+            <artifactId>jdt-pr3231-verification</artifactId><version>1.0.0</version><packaging>pom</packaging>
+            <modules><module>eclipse-platform-parent</module>
+              <module>eclipse.platform.releng.prereqs.sdk</module><module>eclipse.jdt.ui</module></modules>
+          </project>
+          POM
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 \
+            libxext6 libxrender1 libxtst6 libxi6 libxrandr2 libxfixes3 \
+            libasound2t64 libnss3 libgbm1 libwebkit2gtk-4.1-0
+
+      - name: Record build inputs and required regression methods
+        shell: python
+        run: |
+          import hashlib, json, os, re, subprocess
+          from pathlib import Path
+          source = Path('build/eclipse.jdt.ui')
+          tests = source / 'org.eclipse.jdt.ui.tests/ui/org/eclipse/jdt/ui/tests'
+          classes = (
+              'packageview.StartupContentProviderTests',
+              'packageview.BreadcrumbStartupTests',
+              'packageview.ViewStartupTests',
+              'core.TypeHierarchyViewPartTest',
+              'core.TypeHierarchyTest',
+          )
+          required = {}
+          for name in classes:
+              text = (tests / (name.replace('.', '/') + '.java')).read_text()
+              methods = re.findall(r'@Test\s+public\s+void\s+(\w+)\s*\(', text)
+              if not methods:
+                  raise SystemExit(f'No required test methods found in {name}')
+              required['org.eclipse.jdt.ui.tests.' + name] = sorted(methods)
+          suite = (tests / 'packageview/PackageExplorerTests.java').read_text()
+          for name in classes[:3]:
+              if name.rsplit('.', 1)[1] + '.class' not in suite:
+                  raise SystemExit(f'Startup tests not registered in PackageExplorerTests: {name}')
+          Path('build/pr3231-required-tests.json').write_text(json.dumps(required, indent=2) + '\n')
+          paths = (
+              Path('releng/eclipse-platform-parent/pom.xml'),
+              Path('releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target'),
+              Path('helper/.mvn/wrapper/maven-wrapper.properties'),
+              source / '.mvn/extensions.xml',
+          )
+          inputs = {
+              'candidate_sha': os.environ['REVIEW_HEAD'],
+              'harness_sha': os.environ['GITHUB_SHA'],
+              'sdk_repository': os.environ['SDK_REPOSITORY'],
+              'releng_sha': subprocess.check_output(['git', '-C', 'releng', 'rev-parse', 'HEAD'], text=True).strip(),
+              'wrapper_sha': subprocess.check_output(['git', '-C', 'helper', 'rev-parse', 'HEAD'], text=True).strip(),
+              'sha256': {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths},
+          }
+          Path('build/pr3231-build-inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
+          print(json.dumps(inputs, indent=2))
+          print(json.dumps(required, indent=2))
+
+      - name: Build and execute package-view and hierarchy regressions
+        id: tests
+        working-directory: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | tee pr3231-java-version.log
+          ../helper/mvnw --version 2>&1 | tee pr3231-maven-version.log
+          xvfb-run -a ../helper/mvnw -B -e -ntp -Pbuild-individual-bundles \
+            -pl :org.eclipse.jdt.ui,:org.eclipse.jdt.ui.tests -am \
+            -Declipse-sdk-repo="$SDK_REPOSITORY" \
+            -Dtest=PackageExplorerTests,TypeHierarchyViewPartTest,TypeHierarchyTest \
+            -DfailIfNoTests=true -Dcompare-version-with-baselines.skip=true \
+            -Dmaven.test.failure.ignore=false -DskipTests=false -Dmaven.test.skip=false \
+            clean verify 2>&1 | tee pr3231-build.log
+
+      - name: Record all failures and require executed regression methods
+        if: always() && !cancelled() && steps.prepare.outcome == 'success'
+        env:
+          BUILD_OUTCOME: ${{ steps.tests.outcome }}
+        shell: python
+        run: |
+          import json, os, re, subprocess, xml.etree.ElementTree as ET
+          from pathlib import Path
+          required = json.loads(Path('build/pr3231-required-tests.json').read_text())
+          reports = sorted(Path('build/eclipse.jdt.ui/org.eclipse.jdt.ui.tests/target/surefire-reports').glob('TEST-*.xml'))
+          cases = [case for report in reports for case in ET.parse(report).getroot().iter('testcase')]
+          failures = []
+          for case in cases:
+              for kind in ('failure', 'error', 'skipped'):
+                  detail = case.find(kind)
+                  if detail is not None:
+                      failures.append({'class': case.get('classname'), 'test': case.get('name'),
+                                       'kind': kind, 'message': detail.get('message', '')})
+          missing = {}
+          executed = {}
+          for name, methods in required.items():
+              names = [case.get('name', '') for case in cases if case.get('classname') == name]
+              actual = {re.split(r'[\[(]', name, maxsplit=1)[0] for name in names}
+              executed[name] = {'executions': len(names), 'methods': sorted(actual)}
+              absent = sorted(set(methods) - actual)
+              if absent:
+                  missing[name] = absent
+          clean = subprocess.run(['git', '-C', 'build/eclipse.jdt.ui', 'diff', '--exit-code']).returncode == 0
+          result = {'candidate_sha': os.environ['REVIEW_HEAD'], 'build_outcome': os.environ['BUILD_OUTCOME'],
+                    'reports': len(reports), 'total_executions': len(cases), 'required_classes': executed,
+                    'failures': failures, 'missing_methods': missing, 'source_unchanged': clean}
+          Path('build/pr3231-results.json').write_text(json.dumps(result, indent=2) + '\n')
+          print(json.dumps(result, indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write(f"Candidate `{os.environ['REVIEW_HEAD']}`\n\n")
+              summary.write(f"{len(cases)} test executions; {len(failures)} failures/errors/skips; "
+                            f"{len(missing)} required classes with missing methods.\n")
+          if os.environ['BUILD_OUTCOME'] != 'success' or not cases or failures or missing or not clean:
+              raise SystemExit('Regression verification did not pass; see pr3231-results.json and native reports')
+
+      - name: Save resolved dependencies
+        if: always() && !cancelled() && steps.prepare.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ steps.maven-cache.outputs.cache-primary-key }}
+
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr3231-verification-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/pr3231-*
+            build/eclipse.jdt.ui/**/target/compilelogs/*.xml
+            build/eclipse.jdt.ui/**/target/surefire-reports/**
+            build/eclipse.jdt.ui/**/target/**/.metadata/.log
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
