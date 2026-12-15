@@ -1,0 +1,196 @@
+name: JUnit 5 pilot native review
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact 40-character commit for the three-class Jupiter pilot
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: junit5-pilot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.repository == 'carstenartur/eclipse.jdt.ui'
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [baseline, candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REVIEW_HEAD: ${{ matrix.stage == 'baseline' && 'd28b6598b8effd1fe0f7119191b5c26112dc1da2' || inputs.candidate_sha }}
+      SDK_REPOSITORY: https://download.eclipse.org/eclipse/updates/4.43-I-builds/I20261211-2300/
+      MAVEN_OPTS: -Djava.awt.headless=true -Declipse.p2.mirrors=false
+      PILOT_TESTS: org.eclipse.jdt.ui.tests.core.StringsTest,org.eclipse.jdt.ui.tests.core.IndentManipulationTest,org.eclipse.jdt.ui.tests.core.CodeFormatterMigrationTest
+    steps:
+      - name: Require an exact candidate commit
+        shell: python
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          import os, re
+          if not re.fullmatch(r'[0-9a-f]{40}', os.environ['CANDIDATE_SHA']):
+              raise SystemExit('candidate_sha must be an exact lowercase 40-character commit SHA')
+      - name: Checkout the exact source under review
+        uses: actions/checkout@v7
+        with:
+          repository: carstenartur/eclipse.jdt.ui
+          ref: ${{ env.REVIEW_HEAD }}
+          path: build/eclipse.jdt.ui
+          persist-credentials: false
+      - name: Checkout the pinned Maven Wrapper
+        uses: actions/checkout@v7
+        with:
+          repository: carstenartur/sandbox
+          ref: fad38a6a84bbcc481cff9c22c28f45377a948253
+          path: helper
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.mvn/
+            /mvnw
+      - name: Checkout the Eclipse 4.43 build prerequisites
+        uses: actions/checkout@v7
+        with:
+          repository: eclipse-platform/eclipse.platform.releng.aggregator
+          ref: 2adf86cca0f8244ed8b19c09f6b1867e607a5c35
+          path: releng
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /eclipse-platform-parent/
+            /eclipse.platform.releng.prereqs.sdk/
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-jdt4.43-${{ hashFiles('releng/eclipse-platform-parent/pom.xml', 'releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target', 'helper/.mvn/wrapper/maven-wrapper.properties', 'build/eclipse.jdt.ui/.mvn/extensions.xml') }}
+          restore-keys: ${{ runner.os }}-jdt4.43-
+      - name: Prepare the unmodified source reactor
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C build/eclipse.jdt.ui rev-parse HEAD)" = "$REVIEW_HEAD"
+          printf '%s\n' "$REVIEW_HEAD" > build/review-head.txt
+          sha256sum --check <<'SUMS'
+          37792a61cd7042d6f241bc5644f13e1b55ba036a17ac122b8487649282932969  releng/eclipse-platform-parent/pom.xml
+          358fb0e3d179a66402252594087ff0a29921de23a45f785eba2bc5a36fc8f0f9  releng/eclipse.platform.releng.prereqs.sdk/eclipse-sdk-prereqs.target
+          SUMS
+          cp -a releng/eclipse-platform-parent releng/eclipse.platform.releng.prereqs.sdk build/
+          cp -a build/eclipse.jdt.ui/.mvn build/.mvn
+          cat > build/pom.xml <<'POM'
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion><groupId>org.sandbox.build</groupId>
+            <artifactId>jdt-review-reactor</artifactId><version>1.0.0</version><packaging>pom</packaging>
+            <modules><module>eclipse-platform-parent</module>
+              <module>eclipse.platform.releng.prereqs.sdk</module><module>eclipse.jdt.ui</module></modules>
+          </project>
+          POM
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 \
+            libxext6 libxrender1 libxtst6 libxi6 libxrandr2 libxfixes3 \
+            libasound2t64 libnss3 libgbm1 libwebkit2gtk-4.1-0
+      - name: Record source, compiler settings and the unchanged suite
+        shell: python
+        env:
+          REVIEW_STAGE: ${{ matrix.stage }}
+        run: |
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          source = Path('build/eclipse.jdt.ui')
+          suite = source / 'org.eclipse.jdt.ui.tests/ui/org/eclipse/jdt/ui/tests/core/CoreTestSuite.java'
+          suite_hash = hashlib.sha256(suite.read_bytes()).hexdigest()
+          if suite_hash != 'e0808b5ed167a1b4bb2b22cfe2f0f609198e412b1721446eec8523392680dde7':
+              raise SystemExit('The pilot must preserve the existing CoreTestSuite exactly')
+          paths = [
+              'org.eclipse.jdt.ui.tests/ui/org/eclipse/jdt/ui/tests/core/' + name + '.java'
+              for name in ('StringsTest', 'IndentManipulationTest', 'CodeFormatterMigrationTest')
+          ]
+          paths += ['org.eclipse.jdt.ui.tests/.settings/org.eclipse.jdt.core.prefs',
+                    'org.eclipse.jdt.ui.tests/META-INF/MANIFEST.MF',
+                    'org.eclipse.jdt.ui.tests/pom.xml', '.mvn/extensions.xml']
+          inputs = {
+              'stage': os.environ['REVIEW_STAGE'],
+              'source_head': os.environ['REVIEW_HEAD'],
+              'harness_head': os.environ['GITHUB_SHA'],
+              'sdk_repository': os.environ['SDK_REPOSITORY'],
+              'releng_head': subprocess.check_output(['git', '-C', 'releng', 'rev-parse', 'HEAD'], text=True).strip(),
+              'wrapper_head': subprocess.check_output(['git', '-C', 'helper', 'rev-parse', 'HEAD'], text=True).strip(),
+              'suite_sha256': suite_hash,
+              'sha256': {path: hashlib.sha256((source / path).read_bytes()).hexdigest() for path in paths},
+          }
+          Path('build/review-build-inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
+          print(json.dumps(inputs, indent=2))
+      - name: Build and execute the six Eclipse test methods
+        working-directory: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | tee review-java-version.log
+          ../helper/mvnw --version 2>&1 | tee review-maven-version.log
+          xvfb-run -a ../helper/mvnw -B -e -ntp -Pbuild-individual-bundles \
+            -pl :org.eclipse.jdt.ui,:org.eclipse.jdt.ui.tests -am \
+            -Declipse-sdk-repo="$SDK_REPOSITORY" \
+            -Dtest="$PILOT_TESTS" -DfailIfNoTests=true \
+            -DskipTests=false -Dmaven.test.skip=false clean verify 2>&1 | tee review-build.log
+      - name: Require exactly the six original test methods
+        shell: python
+        run: |
+          from collections import Counter
+          import json, xml.etree.ElementTree as ET
+          from pathlib import Path
+          expected = Counter({
+              ('org.eclipse.jdt.ui.tests.core.StringsTest', 'removeTrailingCharacters'): 1,
+              ('org.eclipse.jdt.ui.tests.core.IndentManipulationTest', 'isIndentChar'): 1,
+              ('org.eclipse.jdt.ui.tests.core.IndentManipulationTest', 'isLineDelimiterChar'): 1,
+              ('org.eclipse.jdt.ui.tests.core.CodeFormatterMigrationTest', 'test13to14_javaFormatter'): 1,
+              ('org.eclipse.jdt.ui.tests.core.CodeFormatterMigrationTest', 'testUpdateFrom13_javaFormatter'): 1,
+              ('org.eclipse.jdt.ui.tests.core.CodeFormatterMigrationTest', 'testUpdateMaintainsNeededNonFormattingPrefernces'): 1,
+          })
+          actual = Counter()
+          for report in Path('build/eclipse.jdt.ui/org.eclipse.jdt.ui.tests/target/surefire-reports').glob('TEST-*.xml'):
+              root = ET.parse(report).getroot()
+              for suite in root.iter('testsuite'):
+                  if any(int(suite.get(field, '0')) for field in ('failures', 'errors', 'skipped')):
+                      raise SystemExit(f'Failed, errored or skipped tests in {report}')
+              for case in root.iter('testcase'):
+                  if any(case.find(field) is not None for field in ('failure', 'error', 'skipped')):
+                      raise SystemExit(f'Unsuccessful test: {case.attrib}')
+                  name = case.get('name', '')
+                  if name.endswith('()'):
+                      name = name[:-2]
+                  actual[(case.get('classname', ''), name)] += 1
+          if actual != expected:
+              raise SystemExit(f'Test set differs. Missing: {expected - actual}; extra: {actual - expected}')
+          result = {
+              'source_head': Path('build/review-head.txt').read_text().strip(),
+              'executed': sum(actual.values()), 'failures': 0, 'errors': 0, 'skipped': 0,
+              'test_cases': [{'class': key[0], 'method': key[1], 'executions': count}
+                             for key, count in sorted(actual.items())],
+          }
+          Path('build/review-results.json').write_text(json.dumps(result, indent=2) + '\n')
+          print(json.dumps(result, indent=2))
+      - name: Upload reports and Eclipse diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit5-pilot-${{ matrix.stage }}-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            build/review-*
+            build/eclipse.jdt.ui/**/target/surefire-reports/**
+            build/eclipse.jdt.ui/**/target/**/.metadata/.log
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
