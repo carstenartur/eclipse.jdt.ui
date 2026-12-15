@@ -1,6 +1,9 @@
 name: JUnit 5 pilot native review
 
 on:
+  push:
+    branches: [validation/junit5-core-pilot-20261215]
+    paths: [.github/workflows/coordinated-cleanup-review-master.yml]
   workflow_dispatch:
     inputs:
       candidate_sha:
@@ -25,7 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      REVIEW_HEAD: ${{ matrix.stage == 'baseline' && 'd28b6598b8effd1fe0f7119191b5c26112dc1da2' || inputs.candidate_sha }}
+      REVIEW_HEAD: ${{ matrix.stage == 'baseline' && 'd28b6598b8effd1fe0f7119191b5c26112dc1da2' || inputs.candidate_sha || 'dd4b6b3252dbb964a762cca4b45452304a50120a' }}
       SDK_REPOSITORY: https://download.eclipse.org/eclipse/updates/4.43-I-builds/I20261211-2300/
       MAVEN_OPTS: -Djava.awt.headless=true -Declipse.p2.mirrors=false
       PILOT_TESTS: org.eclipse.jdt.ui.tests.core.StringsTest,org.eclipse.jdt.ui.tests.core.IndentManipulationTest,org.eclipse.jdt.ui.tests.core.CodeFormatterMigrationTest
@@ -33,7 +36,7 @@ jobs:
       - name: Require an exact candidate commit
         shell: python
         env:
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha || 'dd4b6b3252dbb964a762cca4b45452304a50120a' }}
         run: |
           import os, re
           if not re.fullmatch(r'[0-9a-f]{40}', os.environ['CANDIDATE_SHA']):
